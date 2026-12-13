@@ -1,0 +1,513 @@
+---
+title: "Computação Estatística I (22008) — Atividade 3"
+subtitle: "Mestrado em Estatística, Matemática e Computação (2026/2027)"
+author: "Diogo Marques"
+date: "18 de dezembro de 2026"
+output:
+  pdf_document:
+    latex_engine: xelatex
+    number_sections: false
+    toc: false
+    fig_caption: true
+geometry: margin=2cm
+fontsize: 10pt
+lang: pt
+header-includes:
+  - \usepackage{float}
+  - \floatplacement{figure}{H}
+  - \usepackage{booktabs}
+  - \usepackage{fvextra}
+  - \DefineVerbatimEnvironment{Highlighting}{Verbatim}{breaklines,commandchars=\\\{\}}
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE, message = FALSE, warning = FALSE,
+  fig.align = "center", out.width = "88%", fig.height = 3.4,
+  comment = "#>", tidy = FALSE
+)
+options(OutDec = ",", digits = 6)
+# formatação com vírgula decimal para o texto
+fmt <- function(x, d = 2) format(round(x, d), nsmall = d, decimal.mark = ",", big.mark = " ")
+```
+
+# PARTE I — Desenvolvimento teórico
+
+## 1. Geração de números pseudoaleatórios
+
+### 1.1 Princípios de funcionamento
+
+Um computador é uma máquina determinística, pelo que não produz números verdadeiramente aleatórios. Um **gerador de números pseudoaleatórios (GNPA)** é um algoritmo determinístico que, a partir de um estado inicial (a *semente*), produz uma sequência $u_1,u_2,\dots\in(0,1)$ cujas propriedades estatísticas são indistinguíveis, para efeitos práticos, das de uma amostra i.i.d. de $U(0,1)$. Formalmente, um GNPA é um quadrilátero $(S,s_0,T,G)$: um espaço de estados finito $S$, um estado inicial $s_0$ (semente), uma função de transição $s_{n+1}=T(s_n)$ e uma função de saída $u_n=G(s_n)$. Como $S$ é finito, a sequência é necessariamente **periódica**; o objetivo é que o período seja imenso e que os $k$-uplos $(u_n,\dots,u_{n+k-1})$ preencham de forma uniforme o cubo $(0,1)^k$ (Knuth, 1997; Robert & Casella, 2004).
+
+Todas as restantes distribuições são obtidas por transformação de $U(0,1)$ (secção 2). Por isso a qualidade de qualquer simulação depende, em primeiro lugar, da qualidade do GNPA de base.
+
+### 1.2 Método congruencial linear (MCL)
+
+O MCL (Lehmer, 1951) gera inteiros por
+$$x_{n+1}=(a\,x_n+c)\bmod m,\qquad u_n=x_n/m,$$
+com multiplicador $a$, incremento $c$, módulo $m$ e semente $x_0$. Quando $c=0$ diz-se multiplicativo. Pelo **teorema de Hull–Dobell** (1962), o MCL tem período completo $m$ se e só se: (i) $\gcd(c,m)=1$; (ii) $a-1$ é divisível por todos os fatores primos de $m$; (iii) $a-1$ é divisível por 4 se $4\mid m$. No caso multiplicativo com $m$ primo, o período máximo é $m-1$ se $a$ for raiz primitiva módulo $m$; o gerador "minstd" de Park & Miller (1988), com $a=16807$ e $m=2^{31}-1$, é o exemplo clássico.
+
+```{r lcg}
+lcg <- function(n, seed, a, c, m) {
+  x <- numeric(n); s <- seed
+  for (i in seq_len(n)) { s <- (a * s + c) %% m; x[i] <- s }
+  x / m
+}
+u_mau  <- lcg(2000, seed = 1,     a = 65,    c = 1, m = 2048)       # período completo, mas m pequeno
+u_bom  <- lcg(2000, seed = 12345, a = 16807, c = 0, m = 2^31 - 1)   # minstd (Park & Miller)
+
+par(mfrow = c(1, 2), mar = c(4, 4, 2, 1))
+plot(u_mau[-2000], u_mau[-1], pch = ".", cex = 2, xlab = expression(u[i]),
+     ylab = expression(u[i+1]), main = "a=65, c=1, m=2048")
+plot(u_bom[-2000], u_bom[-1], pch = ".", cex = 2, xlab = expression(u[i]),
+     ylab = expression(u[i+1]), main = "minstd (a=16807, m=2^31-1)")
+
+dados <- data.frame(
+  Gerador = c("a=65, c=1, m=2048", "minstd"),
+  p_KS_uniformidade = c(ks.test(u_mau, "punif")$p.value, ks.test(u_bom, "punif")$p.value),
+  corr_lag1 = c(cor(u_mau[-1], u_mau[-2000]), cor(u_bom[-1], u_bom[-2000]))
+)
+knitr::kable(dados, digits = 4, booktabs = TRUE,
+             col.names = c("Gerador", "p-valor KS (U(0,1))", "Autocorrelação lag 1"))
+```
+
+**Interpretação.** Ambos os geradores passam o teste de Kolmogorov–Smirnov de uniformidade marginal e têm autocorrelação praticamente nula, mas o diagrama $(u_i,u_{i+1})$ do primeiro revela uma **estrutura reticular** evidente (os pontos concentram-se num pequeno número de retas), um defeito intrínseco dos MCL em dimensões superiores (Marsaglia, 1968). Moral: testes marginais são insuficientes; é preciso avaliar a distribuição conjunta de $k$-uplos. Um MCL "clássico" é, de resto, inadequado como gerador principal por ter período curto; o R usa por omissão o **Mersenne Twister** (Matsumoto & Nishimura, 1998), com período $2^{19937}-1$ e equidistribuição em 623 dimensões.
+
+### 1.3 Propriedades desejáveis de um GNPA
+
+1. **Uniformidade e independência**: os $u_i$ devem passar baterias de testes (KS, qui-quadrado, séries, corridas, espetrais).
+2. **Período muito longo**, muito superior ao número de valores consumidos (por regra, $N\ll\sqrt{\text{período}}$).
+3. **Equidistribuição multidimensional**, sem estrutura reticular visível em dimensões usadas.
+4. **Eficiência** (rapidez, pouca memória) e **portabilidade**.
+5. **Reprodutibilidade** (mesma semente $\Rightarrow$ mesma sequência) e possibilidade de múltiplos fluxos independentes para computação paralela (L'Ecuyer, 1999).
+
+### 1.4 Reprodutibilidade de experiências de simulação
+
+A reprodutibilidade decorre do carácter determinístico do GNPA: fixar a semente com `set.seed()` (e registar o gerador e a versão do R) permite repetir exatamente os resultados, condição essencial para validação, depuração e escrutínio científico.
+
+```{r repro}
+RNGkind()                                  # gerador, método normal e amostragem
+set.seed(123); a <- runif(3)
+set.seed(123); b <- runif(3)
+identical(a, b)                            # TRUE: mesma semente, mesma sequência
+set.seed(124); c2 <- runif(3); identical(a, c2)
+```
+
+Boas práticas: fixar a semente **uma vez** no início do ficheiro; guardar a semente nos resultados; não reinicializar a semente dentro de ciclos (destrói a independência); e, em paralelo, usar fluxos independentes (`RNGkind("L'Ecuyer-CMRG")`).
+
+## 2. Simulação de variáveis aleatórias discretas e contínuas
+
+### 2.1 Método da transformação inversa
+
+Se $U\sim U(0,1)$ e $F$ é uma f.d. com inversa generalizada $F^{-1}(u)=\inf\{x:F(x)\ge u\}$, então $X=F^{-1}(U)\sim F$, pois $P(F^{-1}(U)\le x)=P(U\le F(x))=F(x)$. No caso discreto com $P(X=x_j)=p_j$, devolve-se $x_j$ se $\sum_{i<j}p_i\le U<\sum_{i\le j}p_i$.
+
+```{r inversa}
+set.seed(2026)
+# contínuo: Exp(lambda) -> F^{-1}(u) = -log(1-u)/lambda  (equivalente a -log(u)/lambda)
+rexp_inv <- function(n, rate) -log(runif(n)) / rate
+x <- rexp_inv(1e4, rate = 2)
+c(media = mean(x), teorica = 1/2, p_KS = ks.test(x, "pexp", rate = 2)$p.value)
+
+# discreto: pmf arbitrária em {0,1,2,3}
+vals <- 0:3; p <- c(0.1, 0.3, 0.4, 0.2)
+rdisc_inv <- function(n, vals, p) vals[findInterval(runif(n), c(0, cumsum(p)[-length(p)]))]
+y <- rdisc_inv(1e4, vals, p)
+rbind(observado = as.numeric(table(y)) / 1e4, teorico = p)
+chisq.test(table(y), p = p)$p.value
+```
+
+O método é exato e usa **uma** uniforme por valor, mas exige $F^{-1}$ em forma fechada (ou numérica, mais lenta). Aplica-se mal à Normal (sem inversa explícita) e à Gama/Beta.
+
+### 2.2 Método de aceitação–rejeição
+
+Sejam $f$ a densidade-alvo e $g$ uma densidade-proposta fácil de simular tal que $f(x)\le c\,g(x)$ para todo o $x$. Algoritmo (von Neumann, 1951): (1) gerar $Y\sim g$ e $U\sim U(0,1)$; (2) se $U\le f(Y)/\{c\,g(Y)\}$ aceitar $X=Y$, senão voltar a (1). Os valores aceites têm densidade $f$ e a probabilidade de aceitação é $1/c$ (número médio de iterações $=c$), pelo que se deve escolher $c$ o menor possível.
+
+**Exemplo original** — $\text{Beta}(2,5)$, $f(x)=30x(1-x)^4$, com proposta $U(0,1)$; o máximo de $f$ está em $x=0{,}2$, logo $c=f(0{,}2)=2{,}4576$.
+
+```{r ar}
+set.seed(2026)
+f_beta <- function(x) 30 * x * (1 - x)^4
+cmax <- f_beta(0.2)
+rbeta_ar <- function(n) {
+  out <- numeric(n); k <- 0; tent <- 0
+  while (k < n) {
+    y <- runif(1); u <- runif(1); tent <- tent + 1
+    if (u <= f_beta(y) / cmax) { k <- k + 1; out[k] <- y }
+  }
+  attr(out, "taxa_aceitacao") <- n / tent
+  out
+}
+z <- rbeta_ar(1e4)
+c(taxa_empirica = attr(z, "taxa_aceitacao"), taxa_teorica = 1/cmax,
+  media = mean(z), media_teorica = 2/7, p_KS = ks.test(z, "pbeta", 2, 5)$p.value)
+hist(z, breaks = 40, freq = FALSE, col = "grey85", main = "Beta(2,5) por aceitação-rejeição",
+     xlab = "x"); curve(dbeta(x, 2, 5), add = TRUE, lwd = 2, col = "red")
+```
+
+### 2.3 Métodos baseados em transformações de variáveis aleatórias
+
+Exploram relações entre distribuições. Exemplos: (i) **Box–Muller** (1958): se $U_1,U_2\sim U(0,1)$ independentes, $Z_1=\sqrt{-2\ln U_1}\cos(2\pi U_2)$ e $Z_2=\sqrt{-2\ln U_1}\sin(2\pi U_2)$ são $N(0,1)$ independentes; (ii) **método polar** de Marsaglia–Bray (1964), que evita funções trigonométricas por rejeição no círculo unitário; (iii) $\chi^2_k=\sum_{i=1}^k Z_i^2$; (iv) $t_k=Z/\sqrt{\chi^2_k/k}$; (v) $F_{m,n}=(\chi^2_m/m)/(\chi^2_n/n)$ — usada no Exercício 1.
+
+```{r transf}
+set.seed(2026)
+rnorm_bm <- function(n) {                       # Box–Muller vetorizado
+  m <- ceiling(n / 2); u1 <- runif(m); u2 <- runif(m)
+  r <- sqrt(-2 * log(u1))
+  c(r * cos(2 * pi * u2), r * sin(2 * pi * u2))[1:n]
+}
+rchisq_z <- function(n, k) rowSums(matrix(rnorm_bm(n * k), n, k)^2)   # qui-quadrado a partir de normais
+w <- rchisq_z(1e4, 5)
+c(media = mean(w), teorica = 5, var = var(w), var_teorica = 10, p_KS = ks.test(w, "pchisq", 5)$p.value)
+```
+
+### 2.4 Comparação da eficiência computacional
+
+Comparam-se quatro geradores de $N(0,1)$ para $n=10^6$: a inversão do R (`rnorm`, implementada em C), Box–Muller, método polar e aceitação–rejeição com proposta $\text{Exp}(1)$ para $|Z|$ (com $c=\sqrt{2e/\pi}\approx1{,}315$, razão $f/(cg)=e^{-(y-1)^2/2}$) e sinal aleatório. Mede-se o tempo (mediana de 5 repetições) e verifica-se a correção distribucional com o teste KS.
+
+```{r efic}
+set.seed(2026)
+rnorm_polar <- function(n) {
+  out <- numeric(0)
+  while (length(out) < n) {
+    m <- ceiling((n - length(out)) * 0.7) + 10
+    v1 <- 2 * runif(m) - 1; v2 <- 2 * runif(m) - 1; s <- v1^2 + v2^2
+    ok <- s < 1 & s > 0; v1 <- v1[ok]; v2 <- v2[ok]; s <- s[ok]
+    f <- sqrt(-2 * log(s) / s)
+    out <- c(out, v1 * f, v2 * f)
+  }
+  out[1:n]
+}
+rnorm_ar <- function(n) {
+  out <- numeric(0)
+  while (length(out) < n) {
+    m <- ceiling((n - length(out)) * 1.4) + 10
+    y <- -log(runif(m)); u <- runif(m)
+    out <- c(out, y[u <= exp(-(y - 1)^2 / 2)])
+  }
+  out[1:n] * sample(c(-1, 1), n, replace = TRUE)
+}
+n <- 1e6
+metodos <- list(`rnorm (inversão, C)` = rnorm, `Box–Muller` = rnorm_bm,
+                `Polar (Marsaglia–Bray)` = rnorm_polar, `Aceitação–rejeição (Exp)` = rnorm_ar)
+tab_ef <- do.call(rbind, lapply(names(metodos), function(nm) {
+  t <- replicate(5, system.time(metodos[[nm]](n))[["elapsed"]])
+  xs <- metodos[[nm]](1e4)                          # amostra para validar a distribuição
+  data.frame(Método = nm, Tempo_s = median(t), p_KS = ks.test(xs, "pnorm")$p.value)
+}))
+knitr::kable(tab_ef, digits = 3, booktabs = TRUE, col.names = c("Método", "Tempo (s)", "p-valor KS"))
+```
+
+**Discussão.** A comparação é dominada pela *implementação*: `rnorm` é código compilado e é tipicamente a mais rápida, mesmo usando inversão, que em abstrato é mais cara por exigir $\Phi^{-1}$. Dos métodos escritos em R vetorizado, o aceitação–rejeição gasta mais números uniformes por valor (probabilidade de aceitação $\approx76\%$) e o polar ($\pi/4\approx78{,}5\%$) evita funções trigonométricas, mas o Box–Muller, sem rejeições, tende a ser competitivo. Os algoritmos baseados em *tabelas de camadas*, como o **Ziggurat** (Marsaglia & Tsang, 2000), procuram minimizar o custo por valor: cobrem a densidade com retângulos de área igual, de modo que a maioria das propostas é aceite sem avaliar a densidade. Kitsos, Oliveira & Nyamsi (2025) adaptam-no à distribuição Normal generalizada de ordem $\gamma$ (para a qual não existe inversa da f.d. em forma fechada), reportando custo esperado constante por valor e, com $N=256$ camadas, taxa de rejeição inferior a 2%; esse exemplo ilustra que, quando a inversão não é viável, um esquema de aceitação–rejeição bem construído mantém a eficiência. A conclusão operacional é que o custo relevante é o *tempo de execução medido* e não apenas a contagem de operações.
+
+## 3. Métodos de Monte Carlo
+
+### 3.1 Fundamentação teórica
+
+Seja $\theta=E[h(X)]=\int h(x)f(x)\,dx$. O estimador de Monte Carlo é $\hat\theta_n=\frac1n\sum_{i=1}^nh(X_i)$, $X_i$ i.i.d. $\sim f$. Pela **lei forte dos grandes números**, $\hat\theta_n\to\theta$ q.c.; se $\sigma^2=\text{Var}[h(X)]<\infty$, o **teorema do limite central** dá
+$$\sqrt n(\hat\theta_n-\theta)\xrightarrow{d}N(0,\sigma^2).$$
+Logo $\hat\theta_n$ é não enviesado, com erro-padrão $\sigma/\sqrt n$ (estimado por $s/\sqrt n$), e um IC aproximado a $95\%$ é $\hat\theta_n\pm1{,}96\,s/\sqrt n$. A taxa $O(n^{-1/2})$ **não depende da dimensão**, a grande vantagem sobre quadraturas determinísticas. Casos particulares: **probabilidades** ($h=\mathbf 1_A$, $\sigma^2=p(1-p)$) e **integrais** — $\int_a^bg(x)dx=(b-a)E[g(U)]$, $U\sim U(a,b)$.
+
+### 3.2 Estimação de probabilidades, valores esperados e integrais
+
+**Exemplos originais** (com $n=10^4$): (i) $P(Z>2)$, $Z\sim N(0,1)$; (ii) $E[e^Z]=e^{1/2}$ (variância elevada, $e^2-e$); (iii) $I=\int_0^1e^{-x^2}dx=\tfrac{\sqrt\pi}{2}\text{erf}(1)$; (iv) o mesmo integral por **variáveis antitéticas**, usando $U$ e $1-U$ (com $n/2$ pares, para o mesmo número de avaliações).
+
+```{r mc}
+set.seed(2026)
+mc <- function(x, conf = 0.95) {
+  n <- length(x); m <- mean(x); se <- sd(x) / sqrt(n); z <- qnorm(1 - (1 - conf) / 2)
+  c(estimativa = m, erro_padrao = se, IC_inf = m - z * se, IC_sup = m + z * se)
+}
+n <- 1e4
+Z <- rnorm(n); U <- runif(n); Ua <- U[1:(n/2)]
+res <- rbind(
+  `P(Z>2)`            = mc(as.numeric(Z > 2)),
+  `E[exp(Z)]`         = mc(exp(Z)),
+  `Integral (simples)`= mc(exp(-U^2)),
+  `Integral (antitét.)` = mc((exp(-Ua^2) + exp(-(1 - Ua)^2)) / 2)
+)
+res <- cbind(res, valor_exato = c(1 - pnorm(2), exp(0.5),
+                                  sqrt(pi) / 2 * (2 * pnorm(sqrt(2)) - 1),
+                                  sqrt(pi) / 2 * (2 * pnorm(sqrt(2)) - 1)))
+knitr::kable(res, digits = 5, booktabs = TRUE)
+```
+
+Todos os intervalos devem conter o valor exato (com cobertura nominal de 95%). O estimador antitético reduz o erro-padrão do integral porque $e^{-x^2}$ é monótona em $(0,1)$, o que torna $h(U)$ e $h(1-U)$ **negativamente correlacionadas**; para $E[e^Z]$ o erro relativo é bem maior, devido à cauda pesada de $e^Z$.
+
+### 3.3 Precisão e influência do número de réplicas
+
+O erro-padrão decresce como $n^{-1/2}$: para reduzir o erro a metade são precisas **quatro vezes** mais réplicas, e para a precisão $\varepsilon$ com confiança $95\%$ é necessário $n\ge(1{,}96\,\sigma/\varepsilon)^2$. Ilustra-se (a) a convergência de uma única corrida e (b) a dispersão do estimador em 500 repetições independentes para vários $n$.
+
+```{r precisao, fig.height=3.4}
+set.seed(2026)
+Nmax <- 1e5
+x <- exp(-runif(Nmax)^2)
+cm <- cumsum(x) / seq_len(Nmax)
+idx <- unique(round(10^seq(1, 5, length.out = 300)))
+sdx <- sd(x); I0 <- sqrt(pi) / 2 * (2 * pnorm(sqrt(2)) - 1)
+par(mfrow = c(1, 2), mar = c(4, 4, 2, 1))
+plot(idx, cm[idx], type = "l", log = "x", xlab = "n", ylab = "estimativa", main = "Convergência (1 corrida)")
+lines(idx, I0 + 1.96 * sdx / sqrt(idx), lty = 2, col = "blue")
+lines(idx, I0 - 1.96 * sdx / sqrt(idx), lty = 2, col = "blue"); abline(h = I0, col = "red")
+
+ns <- c(1e2, 1e3, 1e4)
+dp <- sapply(ns, function(k) sd(replicate(500, mean(exp(-runif(k)^2)))))
+plot(ns, dp, log = "xy", type = "b", pch = 19, xlab = "n", ylab = "DP do estimador",
+     main = "DP empírico vs. teórico")
+lines(ns, sdx / sqrt(ns), col = "red", lty = 2)
+legend("topright", c("empírico", expression(sigma/sqrt(n))), lty = c(1, 2), col = c("black", "red"), bty = "n")
+knitr::kable(data.frame(n = ns, DP_empirico = dp, DP_teorico = sdx / sqrt(ns)), digits = 5, booktabs = TRUE)
+```
+
+Os desvios-padrão empíricos acompanham $\sigma/\sqrt n$ (declive $-1/2$ em escala log–log) e a banda de $\pm1{,}96\,s/\sqrt n$ envolve o valor exato à medida que $n$ cresce.
+
+## 4. Apreciação crítica
+
+* Os métodos de Monte Carlo são simples, flexíveis e dimensionalmente robustos, mas **convergem lentamente** ($n^{-1/2}$); a precisão deve ser **sempre reportada** (erro-padrão/IC) e a variância pode ser reduzida (antitéticas, variáveis de controlo, amostragem por importância) em vez de apenas aumentar $n$.
+* Probabilidades pequenas (acontecimentos raros) exigem $n\gg1/p$; com $R=10^4$ réplicas não se resolvem probabilidades abaixo de $\approx3\times10^{-4}$.
+* A transformação inversa é preferível quando $F^{-1}$ é explícita; aceitação–rejeição é universal, mas depende de uma boa proposta e de $c$ pequeno (a eficiência degrada-se com a dimensão); as transformações exploram relações entre distribuições (como no Exercício 1).
+* Comparações de eficiência dependem da implementação e da linguagem; os resultados são condicionais à semente (mas reprodutíveis) e a qualidade de qualquer simulação não excede a do GNPA de base.
+
+**Referências (Parte I)**
+
+* Box, G. E. P. & Muller, M. E. (1958). A note on the generation of random normal deviates. *Annals of Mathematical Statistics*, 29(2), 610–611.
+* Hull, T. E. & Dobell, A. R. (1962). Random number generators. *SIAM Review*, 4(3), 230–254.
+* Kitsos, C. P., Oliveira, A. & Nyamsi, U. E. (2025). Tail-adaptive generation of random numbers from a gamma-order normal distribution using the Ziggurat algorithm with a multivariate extension. *Chilean Journal of Statistics*, 16(1), 79–97. DOI: 10.32372/ChJS.16-01-05.
+* Knuth, D. E. (1997). *The Art of Computer Programming, Vol. 2: Seminumerical Algorithms* (3.ª ed.). Addison-Wesley.
+* L'Ecuyer, P. (1999). Good parameters and implementations for combined multiple recursive random number generators. *Operations Research*, 47(1), 159–164.
+* Lehmer, D. H. (1951). Mathematical methods in large-scale computing units. *Proc. 2nd Symposium on Large-Scale Digital Calculating Machinery*, Harvard University Press, 141–146.
+* Marsaglia, G. (1968). Random numbers fall mainly in the planes. *PNAS*, 61(1), 25–28.
+* Marsaglia, G. & Bray, T. A. (1964). A convenient method for generating normal variables. *SIAM Review*, 6(3), 260–264.
+* Marsaglia, G. & Tsang, W. W. (2000). The Ziggurat method for generating random variables. *Journal of Statistical Software*, 5(8), 1–7.
+* Matsumoto, M. & Nishimura, T. (1998). Mersenne Twister. *ACM TOMACS*, 8(1), 3–30.
+* Park, S. K. & Miller, K. W. (1988). Random number generators: good ones are hard to find. *Communications of the ACM*, 31(10), 1192–1201.
+* R Core Team (2026). *R: A Language and Environment for Statistical Computing*. R Foundation for Statistical Computing, Viena.
+* Robert, C. P. & Casella, G. (2004). *Monte Carlo Statistical Methods* (2.ª ed.). Springer.
+* von Neumann, J. (1951). Various techniques used in connection with random digits. *NBS Applied Mathematics Series*, 12, 36–38.
+
+\newpage
+
+# PARTE II — Exercícios
+
+## Exercício 1 — Geração de uma variável $F_{8,12}$
+
+### a) Algoritmo e fundamentação
+
+Se $X_1,\dots,X_m$ e $Y_1,\dots,Y_n$ são todas i.i.d. $N(0,1)$, então $U=\sum X_i^2\sim\chi^2_m$ e $V=\sum Y_j^2\sim\chi^2_n$ (definição da qui-quadrado) e, como $U$ e $V$ são funções de conjuntos disjuntos de variáveis independentes, são independentes. Por definição, $W=\dfrac{U/m}{V/n}\sim F_{m,n}$. O algoritmo, para gerar $N$ valores, é:
+
+1. Gerar $N\times m$ valores $N(0,1)$ e $N\times n$ valores $N(0,1)$ independentes (`rnorm`, o único gerador usado);
+2. Para cada $i=1,\dots,N$: $U_i=\sum_{j=1}^mX_{ij}^2$ e $V_i=\sum_{j=1}^nY_{ij}^2$;
+3. Devolver $W_i=(U_i/m)/(V_i/n)$.
+
+Cada valor gasta $m+n$ normais (20 para $F_{8,12}$), pelo que é exato mas não é o mais eficiente (existem métodos via Gama). Os momentos teóricos são $E[W]=\frac{n}{n-2}$ ($n>2$) e $\text{Var}[W]=\frac{2n^2(m+n-2)}{m(n-2)^2(n-4)}$ ($n>4$); para $F_{8,12}$: $E[W]=1{,}2$ e $\text{Var}[W]=\frac{2\cdot144\cdot18}{8\cdot100\cdot8}=0{,}81$.
+
+### b) Implementação
+
+```{r ex1-fun}
+rF_manual <- function(N, m, n) {
+  stopifnot(N >= 1, m >= 1, n >= 1, m == round(m), n == round(n))
+  X <- matrix(rnorm(N * m), nrow = N, ncol = m)   # N linhas de m normais
+  Y <- matrix(rnorm(N * n), nrow = N, ncol = n)   # N linhas de n normais
+  U <- rowSums(X^2)                               # chi^2_m
+  V <- rowSums(Y^2)                               # chi^2_n
+  (U / m) / (V / n)
+}
+```
+
+### c) Amostra de dimensão 10 000
+
+```{r ex1-c}
+set.seed(2026)
+m <- 8; n <- 12
+w <- rF_manual(10000, m, n)
+mu_t  <- n / (n - 2)
+var_t <- 2 * n^2 * (m + n - 2) / (m * (n - 2)^2 * (n - 4))
+tab1 <- data.frame(Medida = c("Média", "Variância"),
+                   Amostral = c(mean(w), var(w)), Teórico = c(mu_t, var_t))
+tab1$`Erro relativo (%)` <- 100 * (tab1$Amostral - tab1$Teórico) / tab1$Teórico
+knitr::kable(tab1, digits = 4, booktabs = TRUE)
+ks.test(w, "pf", df1 = m, df2 = n)
+```
+
+O erro-padrão da média é $\sqrt{0{,}81/10^4}=0{,}009$, pelo que a média amostral deve estar a cerca de $\pm0{,}02$ de $1{,}2$. A variância amostral tem maior erro relativo porque a cauda direita da $F$ é pesada (o momento de 4.ª ordem só existe para $n>8$ e é elevado).
+
+### d) Histograma e densidade teórica
+
+```{r ex1-d}
+hist(w, breaks = 60, freq = FALSE, col = "grey85", border = "white", xlim = c(0, 6),
+     main = expression(paste("Amostra simulada de ", F[list(8,12)], " (N = 10 000)")), xlab = "w")
+curve(df(x, m, n), add = TRUE, col = "red", lwd = 2)
+legend("topright", "densidade teórica", col = "red", lwd = 2, bty = "n")
+```
+
+**Comentário.** O histograma ajusta-se bem à densidade teórica (assimétrica à direita, com moda em $\frac{n(m-2)}{m(n+2)}\approx0{,}64$) e o teste KS não rejeita $F_{8,12}$ (p-valor elevado, ver acima). A média amostral aproxima muito bem o valor teórico (1,2). A variância amostral fica ligeiramente abaixo de 0,81, o que é esperado: a variância amostral de uma distribuição assimétrica de cauda pesada tem elevada variabilidade amostral (o seu erro-padrão depende do momento de 4.ª ordem), e o teste KS não deteta qualquer desajuste global; repetindo com outras sementes ou maior $N$, o valor aproxima-se de 0,81.
+
+## Exercício 2 — Produção de energia fotovoltaica
+
+**Modelo.** Estados: 1 (encoberto), 2 (nublado), 3 (limpo). O dia 1 é uma segunda-feira, pelo que os dias 6, 7, 13 e 14 (sábados e domingos) têm regime reduzido. No dia 1 o estado é fixo (inicialmente, 2); para $d\ge2$, $S_d\mid S_{d-1}=i\sim P_{i\cdot}$. Dado $(S_d,\text{regime}_d)$, $X_d\sim N(\mu,\sigma^2)$ do Quadro 1, com $X_d\leftarrow\max(X_d,0)$, e a produção total é $T=\sum_{d=1}^{14}X_d$.
+
+```{r ex2-modelo}
+estados <- c("Encoberto", "Nublado", "Limpo")
+P <- matrix(c(0.55, 0.35, 0.10,
+              0.25, 0.45, 0.30,
+              0.10, 0.20, 0.70), nrow = 3, byrow = TRUE, dimnames = list(estados, estados))
+mu <- matrix(c(35, 28, 65, 52, 100, 80), nrow = 3, byrow = TRUE,
+             dimnames = list(estados, c("Normal", "Reduzido")))
+sg <- matrix(c(6, 5, 10, 8, 12, 10), nrow = 3, byrow = TRUE, dimnames = dimnames(mu))
+dia_semana <- ((1:14) - 1) %% 7 + 1                 # 1 = segunda-feira
+regime <- ifelse(dia_semana >= 6, 2, 1)             # 2 (reduzido) ao sábado e domingo
+which(regime == 2)
+
+# a) trajetória de estados da cadeia de Markov
+sim_estados <- function(s0, ndias = 14) {
+  s <- integer(ndias); s[1] <- s0
+  for (d in 2:ndias) s[d] <- sample.int(3, 1, prob = P[s[d - 1], ])
+  s
+}
+# b) produção diária condicional ao estado e ao regime
+sim_producao <- function(s) pmax(rnorm(length(s), mean = mu[cbind(s, regime)], sd = sg[cbind(s, regime)]), 0)
+sim_estados(2); round(sim_producao(sim_estados(2)), 1)   # exemplo de uma realização
+```
+
+```{r ex2-sim}
+# c) repetição R = 10 000 vezes
+simular <- function(s0, R = 10000) {
+  total <- numeric(R); n_limpo <- integer(R)
+  for (r in seq_len(R)) {
+    est <- sim_estados(s0)
+    total[r]   <- sum(sim_producao(est))
+    n_limpo[r] <- sum(est == 3)
+  }
+  data.frame(total, n_limpo)
+}
+set.seed(2026)
+sim2 <- simular(s0 = 2)
+
+# d) resultados
+res2 <- c(Média = mean(sim2$total), `Desvio padrão` = sd(sim2$total),
+          Mediana = median(sim2$total),
+          P5 = unname(quantile(sim2$total, 0.05)), P95 = unname(quantile(sim2$total, 0.95)),
+          `P(Total < 800)` = mean(sim2$total < 800),
+          `P(>= 5 dias limpos)` = mean(sim2$n_limpo >= 5))
+knitr::kable(data.frame(Medida = names(res2), Valor = res2), digits = 4, row.names = FALSE, booktabs = TRUE)
+se_p <- function(p, R = 10000) sqrt(p * (1 - p) / R)
+c(EP_media = sd(sim2$total) / sqrt(10000), EP_P800 = se_p(mean(sim2$total < 800)),
+  EP_P5limpos = se_p(mean(sim2$n_limpo >= 5)))
+```
+
+**Validação analítica.** A distribuição do estado no dia $d$ é $\pi_d=e_{s_0}P^{d-1}$ e, por linearidade, $E[T]\approx\sum_d\pi_d\cdot\mu_{\cdot,\text{regime}_d}$ (desprezando a truncagem em 0, praticamente nula, pois as médias estão $\ge 5{,}6\sigma$ acima de 0).
+
+```{r ex2-val}
+esp_total <- function(s0) {
+  pi_d <- as.numeric(1:3 == s0)                     # vetor unitário em s0
+  tot <- 0
+  for (d in 1:14) { tot <- tot + sum(pi_d * mu[, regime[d]]); pi_d <- as.numeric(pi_d %*% P) }
+  tot
+}
+c(simulada = mean(sim2$total), analitica = esp_total(2))
+# distribuição estacionária da cadeia (autovetor à esquerda associado a 1)
+ev <- eigen(t(P)); est <- Re(ev$vectors[, 1]); round(est / sum(est), 4)
+```
+
+```{r ex2-hist}
+# e) histograma
+hist(sim2$total, breaks = 50, freq = FALSE, col = "grey85", border = "white",
+     main = "Produção total em 14 dias (início: nublado)", xlab = "Produção total (MWh)")
+abline(v = c(mean(sim2$total), 800), col = c("red", "blue"), lty = c(1, 2), lwd = 2)
+legend("topright", c("média", "800 MWh"), col = c("red", "blue"), lty = c(1, 2), bty = "n")
+```
+
+**Discussão.** A distribuição da produção total é aproximadamente simétrica e unimodal, com média `r fmt(res2["Média"],1)` MWh e desvio padrão `r fmt(res2["Desvio padrão"],1)` MWh; a média e a mediana praticamente coincidem (`r fmt(res2["Mediana"],1)`), e o intervalo $[P_5,P_{95}]=[`r fmt(res2["P5"],1)`;`r fmt(res2["P95"],1)`]$ MWh quantifica a variabilidade esperada. A dispersão provém sobretudo da **aleatoriedade meteorológica** (a diferença entre dias limpos e encobertos, 100 vs. 35 MWh, é muito superior ao desvio padrão condicional dentro de cada estado), e a persistência da cadeia (elementos diagonais elevados) acentua-a, pois cria sequências de dias do mesmo tipo e a respetiva soma é menos "diluída" do que no caso independente. Estima-se $P(T<800)\approx`r fmt(res2["P(Total < 800)"],3)`$ e $P(\ge5\text{ dias limpos})\approx`r fmt(res2["P(>= 5 dias limpos)"],3)`$ (erros-padrão de simulação inferiores a 0,01).
+
+### f) Influência do estado meteorológico inicial
+
+```{r ex2-f}
+tab_f <- do.call(rbind, lapply(1:3, function(s0) {
+  set.seed(2026)                                    # mesma semente: comparação com números aleatórios comuns
+  s <- simular(s0)
+  data.frame(Inicial = estados[s0], Media = mean(s$total), DP = sd(s$total),
+             Mediana = median(s$total), P5 = quantile(s$total, .05), P95 = quantile(s$total, .95),
+             P_800 = mean(s$total < 800), P_5limpos = mean(s$n_limpo >= 5),
+             Analitica = esp_total(s0), row.names = NULL)
+}))
+knitr::kable(tab_f, digits = 3, booktabs = TRUE,
+             col.names = c("Estado inicial", "Média", "DP", "Mediana", "P5", "P95",
+                           "P(T<800)", "P(>=5 limpos)", "E[T] analítica"))
+set.seed(2026); dens <- lapply(1:3, function(s0) density(simular(s0)$total))
+plot(NULL, xlim = range(sapply(dens, function(d) range(d$x))), ylim = c(0, max(sapply(dens, function(d) max(d$y)))),
+     xlab = "Produção total (MWh)", ylab = "Densidade", main = "Efeito do estado inicial")
+for (i in 1:3) lines(dens[[i]], col = c("grey40", "orange", "forestgreen")[i], lwd = 2)
+legend("topright", estados, col = c("grey40", "orange", "forestgreen"), lwd = 2, bty = "n")
+```
+
+**Conclusões.** O estado inicial desloca a distribuição para a direita: a média da produção total passa de `r fmt(tab_f$Media[1],1)` MWh (início encoberto) para `r fmt(tab_f$Media[2],1)` (nublado) e `r fmt(tab_f$Media[3],1)` MWh (limpo), e $P(T<800)$ desce de `r fmt(tab_f$P_800[1],3)` para `r fmt(tab_f$P_800[3],3)`; a probabilidade de $\ge5$ dias limpos sobe de `r fmt(tab_f$P_5limpos[1],3)` para `r fmt(tab_f$P_5limpos[3],3)`. O desvio padrão praticamente não muda (`r fmt(min(tab_f$DP),1)`–`r fmt(max(tab_f$DP),1)` MWh): o estado inicial altera a **localização**, não a **dispersão**. O efeito deve-se à "memória" da cadeia, que se dilui ao longo dos dias à medida que $\pi_d$ converge para a distribuição estacionária (calculada acima); por isso o impacto é relevante num horizonte de 14 dias, mas seria desprezável num horizonte longo. A média analítica coincide com a simulada dentro do erro de Monte Carlo ($\approx$ 1,5 MWh). Para uma empresa, isto significa que a previsão meteorológica do dia 1 deve ser incorporada no planeamento de curto prazo.
+
+## Exercício 3 — Incidentes num sistema informático
+
+**Modelo.** Em cada ano: $N_w\sim\text{Poisson}(3)$, $w=1,\dots,52$ independentes, $N=\sum_wN_w$; os tempos de recuperação são gerados sequencialmente com $T_0=45$ e $T_k\mid T_{k-1}\sim\text{Gama}(\alpha,\theta)$ com $(\alpha,\theta)=(4,5)$ se $T_{k-1}<30$, $(6,8)$ se $30\le T_{k-1}\le60$ e $(8,10)$ se $T_{k-1}>60$ (`rgamma(1, shape = alpha, scale = theta)`); $M=\max T_k$ e $S=\sum T_k$ (com $M=S=0$ se $N=0$).
+
+```{r ex3-fun}
+param_gama <- function(t_ant) {
+  if (t_ant < 30)       c(4, 5)
+  else if (t_ant <= 60) c(6, 8)
+  else                  c(8, 10)
+}
+sim_ano <- function(lambda = 3, semanas = 52, T0 = 45) {
+  N_sem <- rpois(semanas, lambda)                  # a) incidentes por semana
+  N <- sum(N_sem)                                  #    total anual
+  if (N == 0) return(c(N = 0, M = 0, S = 0))
+  Tk <- numeric(N); ant <- T0
+  for (k in seq_len(N)) {                          # b) tempos sequenciais (dependência de T_{k-1})
+    p <- param_gama(ant)
+    Tk[k] <- rgamma(1, shape = p[1], scale = p[2])
+    ant <- Tk[k]
+  }
+  c(N = N, M = max(Tk), S = sum(Tk))               # c) máximo e total anuais
+}
+set.seed(2026)
+sim3 <- as.data.frame(t(replicate(10000, sim_ano())))   # d) 10 000 anos
+head(sim3, 3)
+```
+
+### e) Estimativas
+
+```{r ex3-e}
+M <- sim3$M; S <- sim3$S; R <- nrow(sim3)
+res3 <- data.frame(
+  Medida = c("Média de M (min)", "DP de M (min)", "Média de S (min)", "DP de S (min)",
+             "Média de S (horas)", "DP de S (horas)",
+             "P(algum T > 180 min) = P(M > 180)", "P(S > 200 h = 12 000 min)",
+             "Percentil 95 de M (min)", "Média de N (teórico 156)"),
+  Valor = c(mean(M), sd(M), mean(S), sd(S), mean(S)/60, sd(S)/60,
+            mean(M > 180), mean(S > 200 * 60), unname(quantile(M, 0.95)), mean(sim3$N)))
+knitr::kable(res3, digits = 4, booktabs = TRUE)
+c(EP_P180 = sqrt(mean(M > 180) * (1 - mean(M > 180)) / R),
+  cota_sup_95_P200h = ifelse(sum(S > 12000) == 0, 3 / R, NA))   # regra dos três se não houver ocorrências
+```
+
+### f) Gráficos
+
+```{r ex3-f, fig.height=3.6}
+par(mfrow = c(1, 2), mar = c(4, 4, 2, 1))
+hist(M, breaks = 50, freq = FALSE, col = "grey85", border = "white",
+     main = "Tempo máximo anual (M)", xlab = "minutos"); abline(v = c(180, quantile(M, .95)), lty = 2, col = c("blue", "red"))
+hist(S / 60, breaks = 50, freq = FALSE, col = "grey85", border = "white",
+     main = "Tempo total anual (S)", xlab = "horas"); abline(v = 200, lty = 2, col = "blue")
+```
+
+```{r ex3-disp, fig.height=3.8}
+plot(M, S / 60, pch = ".", cex = 2, col = rgb(0, 0, 0, 0.3), xlab = "Máximo anual M (min)",
+     ylab = "Total anual S (horas)", main = "Relação entre M e S")
+lines(lowess(M, S / 60), col = "red", lwd = 2)
+legend("topleft", legend = paste("corr =", fmt(cor(M, S), 3)), bty = "n")
+```
+
+### g) Discussão e implicações para a gestão do risco
+
+* **Carga anual.** O tempo total de recuperação ronda `r fmt(mean(S)/60,0)` horas por ano (DP $\approx$ `r fmt(sd(S)/60,0)` h), com um número médio de `r fmt(mean(sim3$N),0)` incidentes e duração média por incidente de cerca de `r fmt(mean(S)/mean(sim3$N),0)` min. A distribuição de $S$ é aproximadamente normal e razoavelmente concentrada (soma de muitas parcelas, pelo teorema do limite central); a probabilidade de exceder 200 h foi estimada em `r fmt(mean(S > 12000),4)` (`r sum(S > 12000)` anos em 10 000), ou seja, é **desprezável** face à escala do problema. Com $10^4$ anos não se resolvem probabilidades inferiores a $\approx3\times10^{-4}$, pelo que o resultado deve ser lido como "muito improvável" e não como "impossível". Se a avaliação do risco de cauda for crítica, recomenda-se aumentar $R$ ou usar amostragem por importância.
+* **Eventos extremos.** O tempo máximo anual tem média `r fmt(mean(M),0)` min e percentil 95 de `r fmt(quantile(M,.95),0)` min ($\approx$ `r fmt(quantile(M,.95)/60,1)` h): em cerca de `r fmt(100*mean(M>180),0)`% dos anos ocorre pelo menos um incidente com mais de 3 horas. A cauda é determinada pelo regime Gama(8,10) (média 80 min, desvio padrão $\approx$ 28 min), acionado quando o incidente anterior foi longo; a **dependência sequencial** cria "contágio" de durações elevadas e torna o risco de incidentes longos consecutivos superior ao de um modelo independente. É esta dependência que a variável $M$ capta, e por isso ela é mais informativa do que a duração média por incidente.
+* **Relação $M$–$S$.** A correlação entre $M$ e $S$ é positiva, mas moderada (`r fmt(cor(M,S),2)`): anos com mais incidentes têm tipicamente mais horas totais, mas o máximo depende muito mais da ocorrência de um único evento extremo. Assim, **capacidade de equipa/horas de suporte** devem dimensionar-se por $S$, e **SLAs, planos de continuidade e seguros** por $M$ (por exemplo, o P95 de $M$).
+* **Limitações.** A decisão assume que os parâmetros são conhecidos, que não há sazonalidade nem dependência entre o número de incidentes e a sua gravidade, e que a dependência é apenas de ordem 1; análises de sensibilidade (a $\lambda$ e aos parâmetros Gama) e a introdução de medidas de mitigação (reduzir os tempos acima de 60 min) são extensões naturais, que se podem avaliar reutilizando o mesmo simulador.
+
+\vspace{0.5cm}
+
+**Nota.** Todos os resultados numéricos foram obtidos com `set.seed(2026)`, sendo totalmente reprodutíveis; os valores citados no texto são calculados diretamente a partir das simulações.
